@@ -31,7 +31,7 @@ class ThreeR_Reports {
     }
 
     private static function state_label( $c ) {
-        $n = [ 4 => 'Emergency stop', 5 => 'Main motor trip', 6 => 'Blower motor trip', 7 => 'Door open', 8 => 'Phase loss / reverse fault', 9 => 'Heater trip' ];
+        $n = [ 10 => 'Door open', 4 => 'Emergency stop', 5 => 'Main motor trip', 6 => 'Blower motor trip', 7 => 'Door open', 8 => 'Phase loss / reverse fault', 9 => 'Heater trip' ];
         return $n[ $c ] ?? ( 'State ' . $c );
     }
 
@@ -138,6 +138,68 @@ class ThreeR_Reports {
         return [ 'daily' => array_values( $daily ), 'monthly' => array_values( $monthly ), 'cycles' => $cycles, 'alarms' => $alarms, 'offline' => $offline ];
     }
 
+
+    /** Hourly summary for one machine (site time), built from the existing history rows - nothing extra is stored. */
+    public static function hourly( $uid, $from, $to ) {
+        global $wpdb;
+        $t = $wpdb->prefix . ThreeR_Fleet::TABLE;
+        $f = $from . ' 00:00:00'; $e = $to . ' 23:59:59';
+        $prev = $wpdb->get_row( $wpdb->prepare( "SELECT ts,state,motor,blower,heater,temp,current,meter,humidity FROM `$t` WHERE machine_uid=%s AND ts<%s ORDER BY id DESC LIMIT 1", $uid, $f ), ARRAY_A );
+        $rows = $wpdb->get_results( $wpdb->prepare( "SELECT ts,state,motor,blower,heater,temp,current,meter,humidity FROM `$t` WHERE machine_uid=%s AND ts>=%s AND ts<=%s ORDER BY id ASC", $uid, $f, $e ), ARRAY_A );
+        $names = [ 0 => 'Idle', 1 => 'Composting', 2 => 'Standby', 3 => 'Removing compost' ];
+        $H = [];
+        $blank = function ( $h ) { return [ 'hour' => $h, 'temp_avg' => null, 'temp_min' => null, 'temp_max' => null, 'humidity_avg' => null, 'motor_min' => 0, 'current_avg' => null, 'current_max' => null, 'heater_min' => 0, 'blower_min' => 0, 'energy_kwh' => 0, 'state' => '', 'alarms' => '', 'no_data_min' => 0, '_ts' => 0, '_tn' => 0, '_hs' => 0, '_hn' => 0, '_cs' => 0, '_cn' => 0, '_al' => [] ]; };
+        // split the interval [a,b] over the hours it covers, adding minutes per hour to the given keys
+        $spread = function ( $a, $b, $keys ) use ( &$H, $blank ) {
+            for ( $x = $a; $x < $b; ) {
+                $h = date( 'Y-m-d H:00', $x ); $end = min( $b, strtotime( $h ) + 3600 );
+                if ( ! isset( $H[ $h ] ) ) { $H[ $h ] = $blank( $h ); }
+                foreach ( $keys as $k ) { $H[ $h ][ $k ] += ( $end - $x ) / 60; }
+                $x = $end;
+            }
+        };
+        $last = $prev; $after_gap = false;
+        foreach ( $rows as $r ) {
+            $ts = strtotime( $r['ts'] ); $h = date( 'Y-m-d H:00', $ts );
+            if ( ! isset( $H[ $h ] ) ) { $H[ $h ] = $blank( $h ); }
+            if ( $last ) {
+                $la = strtotime( $last['ts'] ); $gap = $ts - $la;
+                if ( $gap > self::GAP_OFFLINE ) { $spread( $la, $ts, [ 'no_data_min' ] ); $after_gap = true; }
+                else {
+                    $keys = [];
+                    if ( (int) $last['motor'] > 0 ) { $keys[] = 'motor_min'; }
+                    if ( (int) $last['heater'] > 0 ) { $keys[] = 'heater_min'; }
+                    if ( (int) $last['blower'] > 0 ) { $keys[] = 'blower_min'; }
+                    if ( $keys ) { $spread( $la, $ts, $keys ); }
+                    if ( $last['meter'] !== null && $r['meter'] !== null ) { $dv = (float) $r['meter'] - (float) $last['meter']; if ( $dv > 0 && $dv <= 5 ) { $H[ $h ]['energy_kwh'] += $dv; } }
+                }
+            }
+            $st = (int) $r['state'];
+            if ( $r['temp'] !== null && ! $after_gap ) { $tv = (float) $r['temp']; $H[ $h ]['_ts'] += $tv; $H[ $h ]['_tn']++; $H[ $h ]['temp_min'] = $H[ $h ]['temp_min'] === null ? $tv : min( $H[ $h ]['temp_min'], $tv ); $H[ $h ]['temp_max'] = $H[ $h ]['temp_max'] === null ? $tv : max( $H[ $h ]['temp_max'], $tv ); }
+            if ( $r['humidity'] !== null ) { $H[ $h ]['_hs'] += (int) $r['humidity']; $H[ $h ]['_hn']++; }
+            if ( $r['current'] !== null && (float) $r['current'] > 0.1 ) { $cv = (float) $r['current']; $H[ $h ]['_cs'] += $cv; $H[ $h ]['_cn']++; $H[ $h ]['current_max'] = $H[ $h ]['current_max'] === null ? $cv : max( $H[ $h ]['current_max'], $cv ); }
+            $H[ $h ]['state'] = $names[ $st ] ?? self::state_label( $st );
+            $ls = $last ? (int) $last['state'] : null;
+            if ( $st >= 4 && $ls !== $st ) { $H[ $h ]['_al'][ self::state_label( $st ) ] = true; }
+            $after_gap = false; $last = $r;
+        }
+        ksort( $H );
+        foreach ( $H as &$x ) {
+            $x['temp_avg'] = $x['_tn'] ? round( $x['_ts'] / $x['_tn'], 1 ) : null;
+            $x['temp_min'] = $x['temp_min'] === null ? null : round( $x['temp_min'], 1 );
+            $x['temp_max'] = $x['temp_max'] === null ? null : round( $x['temp_max'], 1 );
+            $x['humidity_avg'] = $x['_hn'] ? round( $x['_hs'] / $x['_hn'] ) : null;
+            $x['current_avg'] = $x['_cn'] ? round( $x['_cs'] / $x['_cn'], 2 ) : null;
+            $x['current_max'] = $x['current_max'] === null ? null : round( $x['current_max'], 2 );
+            foreach ( [ 'motor_min', 'heater_min', 'blower_min', 'no_data_min' ] as $k ) { $x[ $k ] = (int) round( min( 60, $x[ $k ] ) ); }
+            $x['energy_kwh'] = round( $x['energy_kwh'], 2 );
+            $x['alarms'] = implode( ', ', array_keys( $x['_al'] ) );
+            unset( $x['_ts'], $x['_tn'], $x['_hs'], $x['_hn'], $x['_cs'], $x['_cn'], $x['_al'] );
+        }
+        unset( $x );
+        return array_values( $H );
+    }
+
     private static function date_ok( $s, $def ) { return ( is_string( $s ) && preg_match( '/^\d{4}-\d{2}-\d{2}$/', $s ) ) ? $s : $def; }
 
     public function get( $req ) {
@@ -150,12 +212,14 @@ class ThreeR_Reports {
         $cust  = sanitize_text_field( (string) $req->get_param( 'customer' ) );
         $fleet = ThreeR_Fleet::fleet();
         if ( $cust !== '' ) { $fleet = array_values( array_filter( $fleet, function ( $m ) use ( $cust ) { return strcasecmp( $m['customer'], $cust ) === 0; } ) ); if ( $uid && $uid !== 'all' && ! in_array( $uid, wp_list_pluck( $fleet, 'uid' ), true ) ) { $uid = '__none__'; } }
-        $out   = [ 'daily' => [], 'monthly' => [], 'cycles' => [], 'alarms' => [], 'offline' => [] ];
+        $out   = [ 'daily' => [], 'monthly' => [], 'cycles' => [], 'alarms' => [], 'offline' => [], 'hourly' => [] ];
+        $hfrom = max( $from, date( 'Y-m-d', strtotime( $to ) - 6 * 86400 ) ); // hourly: last 7 days of the range
         $names = [];
         foreach ( $fleet as $m ) {
             $names[ $m['uid'] ] = ( $m['customer'] ?? '' ) . ' - ' . $m['name'];
             if ( $uid && $uid !== 'all' && $uid !== $m['uid'] ) { continue; }
             $c = self::compute( $m['uid'], $from, $to );
+            $c['hourly'] = self::hourly( $m['uid'], $hfrom, $to );
             foreach ( $out as $k => $_ ) { $out[ $k ] = array_merge( $out[ $k ], $c[ $k ] ); }
         }
         foreach ( $out as $k => &$list ) { foreach ( $list as &$r ) { $r = [ 'machine' => $names[ $r['machine_uid'] ] ?? $r['machine_uid'] ] + $r; } }
