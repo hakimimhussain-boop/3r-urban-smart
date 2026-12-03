@@ -148,7 +148,7 @@ class ThreeR_Reports {
         $rows = $wpdb->get_results( $wpdb->prepare( "SELECT ts,state,motor,blower,heater,temp,current,meter,humidity FROM `$t` WHERE machine_uid=%s AND ts>=%s AND ts<=%s ORDER BY id ASC", $uid, $f, $e ), ARRAY_A );
         $names = [ 0 => 'Idle', 1 => 'Composting', 2 => 'Standby', 3 => 'Removing compost' ];
         $H = [];
-        $blank = function ( $h ) { return [ 'hour' => $h, 'temp_avg' => null, 'temp_min' => null, 'temp_max' => null, 'humidity_avg' => null, 'motor_min' => 0, 'current_avg' => null, 'current_max' => null, 'heater_min' => 0, 'blower_min' => 0, 'energy_kwh' => 0, 'state' => '', 'alarms' => '', 'no_data_min' => 0, '_ts' => 0, '_tn' => 0, '_hs' => 0, '_hn' => 0, '_cs' => 0, '_cn' => 0, '_al' => [] ]; };
+        $blank = function ( $h ) use ( $uid ) { return [ 'machine_uid' => $uid, 'hour' => $h, 'temp_avg' => null, 'temp_min' => null, 'temp_max' => null, 'humidity_avg' => null, 'motor_min' => 0, 'current_avg' => null, 'current_max' => null, 'heater_min' => 0, 'blower_min' => 0, 'energy_kwh' => 0, 'state' => '', 'alarms' => '', 'no_data_min' => 0, '_ts' => 0, '_tn' => 0, '_hs' => 0, '_hn' => 0, '_cs' => 0, '_cn' => 0, '_al' => [] ]; };
         // split the interval [a,b] over the hours it covers, adding minutes per hour to the given keys
         $spread = function ( $a, $b, $keys ) use ( &$H, $blank ) {
             for ( $x = $a; $x < $b; ) {
