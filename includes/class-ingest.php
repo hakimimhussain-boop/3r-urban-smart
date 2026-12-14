@@ -111,6 +111,10 @@ class ThreeR_Ingest {
                         // Discrete inputs X0..X3 (Delta X0 = 1024, router 1-based, function 2): byte comes back in the high byte
                         $v0 = (int) ( array_values( $vals )[0] ?? 0 );
                         $out[9002] = ( $v0 & 0xFF00 ) ? ( $v0 >> 8 ) : $v0;
+                    } elseif ( is_array( $vals ) && (int) $rec['addr'] === 1304 ) {
+                        // Coil Y27 (octal) = steamer contactor: Delta Y27 = coil offset 23 (1280+23), router 1-based = 1304
+                        $v0 = (int) ( array_values( $vals )[0] ?? 0 );
+                        $out[9003] = ( $v0 & 0xFF00 ) ? ( $v0 >> 8 ) & 1 : $v0 & 1;
                     } elseif ( is_array( $vals ) && (int) $rec['addr'] === 2054 ) {
                         // Coil M5 (Delta M0 = 2048, router 1-based): auto/manual mode, coil byte comes back in the high byte
                         $v0 = (int) ( array_values( $vals )[0] ?? 0 );
@@ -176,6 +180,8 @@ class ThreeR_Ingest {
             $p['outputs']['heater'] = ( $y & 8 ) ? 'ON' : 'OFF';
         }
         if ( isset( $r[9001] ) ) { $p['status']['mode'] = ( (int) $r[9001] & 1 ) ? 'Manual' : 'Auto'; }
+        // Steamer (humidifier) contactor Y27: independent manual process (M24 on / M25 off at the PLC); status only, never written
+        if ( isset( $r[9003] ) ) { $p['outputs']['steamer'] = ( (int) $r[9003] & 1 ) ? 'ON' : 'OFF'; }
         // PLC inputs (manual 11.11): X0 main motor trip, X1 blower trip, X2 door open (ON = open), X3 SPP OK (ON = healthy).
         // X0/X1 polarity is not verified on this machine (X0 read 1 while healthy), so they are exposed raw only.
         if ( isset( $r[9002] ) ) {
